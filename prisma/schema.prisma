@@ -1,0 +1,290 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- AUTH / USER ----------
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  passwordHash  String
+  emailVerified DateTime?
+  image         String?
+  role          Role      @default(USER)
+  isBlocked     Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  subscription      Subscription?
+  usage             Usage[]
+  creditTx          CreditTransaction[]
+  profiles          Profile[]
+  batches           Batch[]
+  jobs              Job[]
+  downloads         Download[]
+  settings          Setting?
+  notifications     Notification[]
+  passwordResetTokens PasswordResetToken[]
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+model PasswordResetToken {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+}
+
+// ---------- PLANS / BILLING ----------
+
+model Plan {
+  id                    String   @id @default(cuid())
+  slug                  String   @unique // free | pro | business
+  name                  String
+  monthlyContentLimit   Int
+  maxMonitoredProfiles  Int
+  maxConcurrency        Int
+  storageLimitBytes     BigInt
+  monthlyCredits        Int
+  priceCents            Int      @default(0)
+  isActive              Boolean  @default(true)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  subscriptions Subscription[]
+}
+
+model Subscription {
+  id                 String   @id @default(cuid())
+  userId             String   @unique
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  planId             String
+  plan               Plan     @relation(fields: [planId], references: [id])
+  status             SubscriptionStatus @default(ACTIVE)
+  currentPeriodStart DateTime @default(now())
+  currentPeriodEnd   DateTime?
+  cancelAtPeriodEnd  Boolean  @default(false)
+  paymentProviderRef String? // abstrai o gateway de pagamento a ser integrado
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+  TRIALING
+}
+
+model Usage {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  periodStart DateTime
+  periodEnd   DateTime
+  contentsProcessed Int @default(0)
+  storageUsedBytes  BigInt @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([userId, periodStart])
+}
+
+model CreditTransaction {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  action    String
+  credits   Int // negativo = consumo, positivo = crédito adicionado
+  contentId String?
+  batchId   String?
+  createdAt DateTime @default(now())
+}
+
+// ---------- PLATFORM / PROFILE / CONTENT ----------
+
+model Platform {
+  id           String   @id @default(cuid())
+  slug         String   @unique
+  name         String
+  providerKey  String   @unique // referencia o Provider em /src/providers
+  isEnabled    Boolean  @default(true)
+  rateLimitPerMinute Int @default(30)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  profiles Profile[]
+}
+
+model Profile {
+  id                 String   @id @default(cuid())
+  userId             String
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  platformId         String
+  platform           Platform @relation(fields: [platformId], references: [id])
+  sourceUrl          String
+  externalId         String? // id oficial do perfil na plataforma, quando disponível
+  username           String?
+  displayName        String?
+  avatarUrl          String?
+  contentCountKnown  Int?
+  lastKnownContentAt DateTime?
+  isMonitored        Boolean  @default(false)
+  monitorIntervalMin Int?
+  monitorMaxNewItems Int?
+  monitorAutoProcess Boolean  @default(false)
+  status             ProfileStatus @default(ACTIVE)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  contents Content[]
+  batches  Batch[]
+  jobs     Job[]
+
+  @@unique([userId, platformId, sourceUrl])
+}
+
+enum ProfileStatus {
+  ACTIVE
+  PAUSED
+  REMOVED
+  UNAVAILABLE
+}
+
+model Content {
+  id            String   @id @default(cuid())
+  profileId     String
+  profile       Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  externalId    String?
+  normalizedUrl String
+  title         String?
+  publishedAt   DateTime?
+  durationSec   Int?
+  contentType   String?
+  metadataJson  Json?
+  fileHash      String?
+  isProcessed   Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  jobs      Job[]
+  downloads Download[]
+
+  @@unique([profileId, normalizedUrl])
+}
+
+// ---------- BATCH / JOB / QUEUE ----------
+
+model Batch {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  profileId  String
+  profile    Profile  @relation(fields: [profileId], references: [id])
+  criteria   String // recentes | antigos | intervalo | manual
+  filters    Json?
+  quantity   Int
+  status     BatchStatus @default(PENDING)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  jobs Job[]
+}
+
+enum BatchStatus {
+  PENDING
+  RUNNING
+  PAUSED
+  COMPLETED
+  CANCELLED
+  FAILED
+}
+
+model Job {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  batchId     String
+  batch       Batch    @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  profileId   String
+  profile     Profile  @relation(fields: [profileId], references: [id])
+  contentId   String
+  content     Content  @relation(fields: [contentId], references: [id])
+  url         String
+  status      JobStatus @default(QUEUED)
+  progress    Int      @default(0)
+  format      String?
+  quality     String?
+  retryCount  Int      @default(0)
+  maxRetries  Int      @default(3)
+  error       String?
+  createdAt   DateTime @default(now())
+  startedAt   DateTime?
+  completedAt DateTime?
+
+  download Download?
+}
+
+enum JobStatus {
+  QUEUED
+  VALIDATING
+  PROCESSING
+  PAUSED
+  COMPLETED
+  FAILED
+  CANCELLED
+  UNAVAILABLE
+}
+
+// ---------- STORAGE ----------
+
+model Download {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobId      String   @unique
+  job        Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  contentId  String
+  content    Content  @relation(fields: [contentId], references: [id])
+  storageKey String
+  sizeBytes  BigInt
+  mimeType   String?
+  createdAt  DateTime @default(now())
+}
+
+// ---------- SETTINGS / NOTIFICATIONS ----------
+
+model Setting {
+  id                  String  @id @default(cuid())
+  userId              String  @unique
+  user                User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  theme               String  @default("system")
+  defaultQuality      String?
+  defaultFormat       String?
+  namingTemplate      String  @default("{username}_{date}_{title}.{extension}")
+  notifyOnComplete    Boolean @default(true)
+  notifyOnError       Boolean @default(true)
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  title     String
+  message   String
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+}
